@@ -49,8 +49,12 @@ class Settings(BaseSettings):
     jwt_refresh_expires_days: int = 7
     internal_service_token: str = "dev-internal-service-token"
 
-    # Ports & CORS
+    # Ports, Service URLs & CORS
     python_ai_service_port: int = 8000
+    python_ai_service_url: str = "http://127.0.0.1:8000"
+    java_core_service_url: str = "http://127.0.0.1:8080"
+    api_gateway_url: str = "http://127.0.0.1:4000"
+    frontend_url: str = "http://127.0.0.1:5173"
     cors_origins: str = "http://localhost:5173,http://localhost:3000,http://localhost:4000"
 
     # GitHub Integration

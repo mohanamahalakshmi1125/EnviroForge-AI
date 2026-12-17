@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 import httpx
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.db.models import (
     AuditLog,
     CodeAnalysis,
@@ -26,13 +27,15 @@ router = APIRouter(tags=["Monitoring, Analytics & Notifications"])
 
 @router.get("/api/monitoring/health")
 async def system_health():
+    settings = get_settings()
     db_status = db_manager.status_payload()
     docker_status = check_docker_daemon()
 
-    java_status = {"status": "unavailable", "url": "http://127.0.0.1:8080/actuator/health"}
+    java_health_url = f"{settings.java_core_service_url.rstrip('/')}/api/java/health"
+    java_status = {"status": "unavailable", "url": java_health_url}
     try:
-        async with httpx.AsyncClient(timeout=1.5) as client:
-            r = await client.get("http://127.0.0.1:8080/actuator/health")
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            r = await client.get(java_health_url)
             java_status = {"status": "healthy" if r.status_code == 200 else "degraded", "http_status": r.status_code}
     except Exception as exc:
         java_status["error"] = str(exc)
@@ -63,21 +66,22 @@ def system_metrics(current_user: User = Depends(get_current_user)):
 
 @router.get("/api/monitoring/services")
 async def microservice_dependencies(current_user: User = Depends(get_current_user)):
+    settings = get_settings()
     services = [
-        {"name": "react-frontend", "role": "UI Client", "url": "http://127.0.0.1:5173", "protocol": "HTTP/SPA"},
-        {"name": "node-api-gateway", "role": "API Gateway & Auth Proxy", "url": "http://127.0.0.1:4000/api/health", "protocol": "HTTP/REST"},
-        {"name": "python-ai-service", "role": "AI Analysis, Testing & DB Owner", "url": "http://127.0.0.1:8000/health", "protocol": "HTTP/REST"},
-        {"name": "java-core-service", "role": "Enterprise Project & Release Service", "url": "http://127.0.0.1:8080/actuator/health", "protocol": "HTTP/REST"},
+        {"name": "react-frontend", "role": "UI Client", "url": settings.frontend_url.rstrip("/"), "protocol": "HTTP/SPA"},
+        {"name": "node-api-gateway", "role": "API Gateway & Auth Proxy", "url": f"{settings.api_gateway_url.rstrip('/')}/api/health", "protocol": "HTTP/REST"},
+        {"name": "python-ai-service", "role": "AI Analysis, Testing & DB Owner", "url": f"{settings.python_ai_service_url.rstrip('/')}/health", "protocol": "HTTP/REST"},
+        {"name": "java-core-service", "role": "Enterprise Project & Release Service", "url": f"{settings.java_core_service_url.rstrip('/')}/api/java/health", "protocol": "HTTP/REST"},
     ]
     edges = [
         {"from": "react-frontend", "to": "node-api-gateway", "protocol": "HTTPS/REST"},
-        {"from": "node-api-gateway", "to": "python-ai-service", "protocol": "HTTP/REST"},
-        {"from": "node-api-gateway", "to": "java-core-service", "protocol": "HTTP/REST"},
+        {"from": "node-api-gateway", "to": "python-ai-service", "protocol": "HTTPS/REST"},
+        {"from": "node-api-gateway", "to": "java-core-service", "protocol": "HTTPS/REST"},
         {"from": "python-ai-service", "to": "postgresql-db", "protocol": "PostgreSQL/TLS"},
         {"from": "java-core-service", "to": "postgresql-db", "protocol": "JDBC/TLS"},
     ]
 
-    async with httpx.AsyncClient(timeout=1.5) as client:
+    async with httpx.AsyncClient(timeout=5.0) as client:
         for svc in services:
             if svc["name"] == "python-ai-service":
                 svc["status"] = "healthy"

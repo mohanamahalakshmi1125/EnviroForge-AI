@@ -46,7 +46,7 @@ export function createGatewayApp(customConfig = config) {
   app.get("/api/health", async (_req, res) => {
     const probe = async (url) => {
       try {
-        const resp = await axios.get(url, { timeout: 2000 });
+        const resp = await axios.get(url, { timeout: 5000 });
         return { status: "healthy", httpStatus: resp.status, data: resp.data };
       } catch (err) {
         return { status: "unreachable", error: err.message };
@@ -89,6 +89,8 @@ export function createGatewayApp(customConfig = config) {
     createProxyMiddleware({
       target: customConfig.javaCoreUrl,
       changeOrigin: true,
+      proxyTimeout: 60000,
+      timeout: 60000,
       pathRewrite: (path) => `/api/java${path}`,
       on: {
         error: (_err, _req, res) => {
@@ -109,6 +111,8 @@ export function createGatewayApp(customConfig = config) {
     createProxyMiddleware({
       target: customConfig.pythonAiUrl,
       changeOrigin: true,
+      proxyTimeout: 60000,
+      timeout: 60000,
       pathRewrite: (path) => `/api${path}`,
       on: {
         error: (_err, _req, res) => {

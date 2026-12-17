@@ -54,6 +54,9 @@ public class DynamicDatabaseManager {
             int port = uri.getPort() > 0 ? uri.getPort() : 5432;
             String path = uri.getPath() != null ? uri.getPath() : "/enviroforge";
             String query = uri.getQuery();
+            if (query != null) {
+                query = query.replace("channel_binding=", "channelBinding=");
+            }
             String jdbcUrl = "jdbc:postgresql://" + host + ":" + port + path + (query != null ? "?" + query : "");
 
             String userInfo = uri.getUserInfo() != null ? uri.getUserInfo() : "";
