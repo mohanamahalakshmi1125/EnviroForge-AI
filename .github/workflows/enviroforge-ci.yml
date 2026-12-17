@@ -1,0 +1,47 @@
+name: EnviroForge AI CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python-ai-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Python dependencies
+        run: pip install -r backend/python-ai-service/requirements.txt
+      - name: Run Python FastAPI & Alembic tests
+        working-directory: backend/python-ai-service
+        run: pytest -v
+
+  java-core-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Build & test Java Spring Boot service
+        working-directory: backend/java-services
+        run: mvn test -B
+
+  gateway-and-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Test API Gateway
+        working-directory: backend/api-gateway
+        run: npm ci && npm run lint && npm test
+      - name: Build, lint & test React Frontend
+        working-directory: frontend
+        run: npm ci && npm run lint && npm run build && npm test

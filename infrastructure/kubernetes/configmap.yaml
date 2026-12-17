@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: enviroforge-config
+  namespace: enviroforge
+data:
+  NODE_ENV: "production"
+  APP_ENV: "production"
+  API_GATEWAY_PORT: "4000"
+  PYTHON_AI_SERVICE_PORT: "8000"
+  JAVA_CORE_SERVICE_PORT: "8080"
+  PYTHON_AI_SERVICE_URL: "http://python-ai-service:8000"
+  JAVA_CORE_SERVICE_URL: "http://java-core-service:8080"
+  POSTGRES_SSL: "require"
+  ORCHESTRATOR_MODE: "kubernetes"
+  K8S_NAMESPACE: "enviroforge"

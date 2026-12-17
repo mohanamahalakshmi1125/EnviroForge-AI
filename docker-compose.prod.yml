@@ -1,0 +1,84 @@
+# =============================================================================
+# EnviroForge AI — Public Beta Production Docker Compose
+# Single public ingress via frontend Nginx (:80 -> reverse proxy /api -> api-gateway:4000).
+# Internal services (api-gateway, python-ai-service, java-core-service) are NOT exposed on host ports.
+# Put TLS (Caddy / Cloudflare / Load Balancer) in front of port 80 for HTTPS.
+# =============================================================================
+services:
+  python-ai-service:
+    build:
+      context: ./backend/python-ai-service
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: production
+      PYTHON_AI_SERVICE_PORT: 8000
+      ALLOW_UNTRUSTED_HOST_EXECUTION: "false"
+    expose:
+      - "8000"
+    volumes:
+      - workspaces_data:/app/workspaces
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  java-core-service:
+    build:
+      context: ./backend/java-services
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      JAVA_CORE_SERVICE_PORT: 8080
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/java/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  api-gateway:
+    build:
+      context: ./backend/api-gateway
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      API_GATEWAY_PORT: 4000
+      PYTHON_AI_SERVICE_URL: http://python-ai-service:8000
+      JAVA_CORE_SERVICE_URL: http://java-core-service:8080
+    expose:
+      - "4000"
+    depends_on:
+      python-ai-service:
+        condition: service_healthy
+      java-core-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: /api
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+
+volumes:
+  workspaces_data:

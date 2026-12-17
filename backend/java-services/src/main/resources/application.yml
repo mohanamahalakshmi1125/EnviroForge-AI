@@ -1,0 +1,19 @@
+server:
+  port: ${PORT:${JAVA_CORE_SERVICE_PORT:8080}}
+
+spring:
+  application:
+    name: enviroforge-java-core
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+enviroforge:
+  database-url: ${DATABASE_URL:}
+  jwt-secret: ${JWT_SECRET:dev-insecure-jwt-secret-change-before-production-64chars}

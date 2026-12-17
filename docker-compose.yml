@@ -1,0 +1,90 @@
+services:
+  # Optional local PostgreSQL container (activate with: docker compose --profile local-db up)
+  # When using Neon or Railway, set DATABASE_URL in .env and run without --profile local-db.
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["local-db"]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DATABASE:-enviroforge}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  python-ai-service:
+    build:
+      context: ./backend/python-ai-service
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PYTHON_AI_SERVICE_PORT: 8000
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:3000,http://localhost:4000}
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - workspaces_data:/app/workspaces
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  java-core-service:
+    build:
+      context: ./backend/java-services
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      JAVA_CORE_SERVICE_PORT: 8080
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/java/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  api-gateway:
+    build:
+      context: ./backend/api-gateway
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      API_GATEWAY_PORT: 4000
+      PYTHON_AI_SERVICE_URL: http://python-ai-service:8000
+      JAVA_CORE_SERVICE_URL: http://java-core-service:8080
+    ports:
+      - "127.0.0.1:4000:4000"
+    depends_on:
+      python-ai-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: /api
+    ports:
+      - "5173:80"
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  workspaces_data:
