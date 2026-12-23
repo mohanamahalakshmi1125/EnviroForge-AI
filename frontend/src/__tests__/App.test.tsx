@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import App, { AppRoutes } from "../App";
 import { AuthProvider } from "../contexts/AuthContext";
 import { ToastProvider } from "../components/ui/Primitives";
+import { api } from "../api/client";
 
 vi.mock("../api/client", () => ({
   api: {
@@ -59,6 +60,7 @@ vi.mock("../api/client", () => ({
       return Promise.resolve({ data: { items: [], pipelines: [], executions: [], services: [], edges: [] } });
     }),
     post: vi.fn(),
+    delete: vi.fn(),
   },
   formatApiError: (e: any) => e?.message || "Error",
 }));
@@ -126,6 +128,107 @@ describe("EnviroForge AI — Environment Zero UI", () => {
       </ToastProvider>
     );
     expect(await screen.findByText(expected)).toBeInTheDocument();
+    localStorage.removeItem("ef_access_token");
+  });
+
+  it("supports interactive repository selection, attach, and disconnect on /repositories", async () => {
+    localStorage.setItem("ef_access_token", "test-jwt-token");
+    let attachedRepos: any[] = [];
+    const mockedGet = vi.mocked(api.get);
+    const mockedPost = vi.mocked(api.post);
+    const mockedDelete = vi.mocked(api.delete);
+
+    const baseImpl = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url: string) => {
+      if (url === "/projects") {
+        return Promise.resolve({
+          data: { items: [{ id: "p-1", name: "Checkout Core", slug: "checkout-core", status: "active" }] },
+        }) as any;
+      }
+      if (url === "/github/status") {
+        return Promise.resolve({ data: { configured: true, auth_mode: "token" } }) as any;
+      }
+      if (url === "/github/repositories") {
+        return Promise.resolve({
+          data: {
+            github: {
+              connected: true,
+              repositories: [
+                {
+                  id: 101,
+                  full_name: "acme/enviroforge-demo",
+                  default_branch: "main",
+                  language: "Python",
+                  private: false,
+                  clone_url: "https://github.com/acme/enviroforge-demo.git",
+                },
+              ],
+            },
+            connected_project_repositories: attachedRepos,
+          },
+        }) as any;
+      }
+      return baseImpl(url) as any;
+    });
+
+    mockedPost.mockImplementation((url: string, body: any) => {
+      if (url === "/projects/p-1/repositories") {
+        attachedRepos = [
+          {
+            id: "repo-1",
+            project_id: "p-1",
+            project_name: "Checkout Core",
+            provider: body.provider,
+            full_name: body.full_name,
+            default_branch: body.default_branch,
+            is_connected: true,
+          },
+        ];
+        return Promise.resolve({ data: { repository: attachedRepos[0] } }) as any;
+      }
+      return Promise.resolve({ data: {} }) as any;
+    });
+
+    mockedDelete.mockImplementation((url: string) => {
+      if (url === "/projects/p-1/repositories/repo-1") {
+        attachedRepos = [];
+        return Promise.resolve({ data: { message: "Disconnected 'acme/enviroforge-demo'" } }) as any;
+      }
+      return Promise.resolve({ data: {} }) as any;
+    });
+
+    render(
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter initialEntries={["/repositories"]}>
+            <AppRoutes />
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
+    );
+
+    const connectBtn = await screen.findByRole("button", { name: /Connect Repository/i });
+    fireEvent.click(connectBtn);
+
+    await waitFor(() => {
+      expect(mockedPost).toHaveBeenCalledWith(
+        "/projects/p-1/repositories",
+        expect.objectContaining({
+          provider: "github",
+          full_name: "acme/enviroforge-demo",
+          default_branch: "main",
+        })
+      );
+    });
+
+    const disconnectBtn = await screen.findByRole("button", { name: /Disconnect/i });
+    fireEvent.click(disconnectBtn);
+
+    await waitFor(() => {
+      expect(mockedDelete).toHaveBeenCalledWith("/projects/p-1/repositories/repo-1");
+    });
+
+    mockedGet.mockImplementation(baseImpl);
     localStorage.removeItem("ef_access_token");
   });
 });

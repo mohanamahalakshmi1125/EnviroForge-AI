@@ -264,6 +264,52 @@ def test_full_end_to_end_lifecycle_with_alembic_and_real_pytest():
         assert qa_audits.status_code == 200
         assert all(item["ip_address"] is None for item in qa_audits.json()["items"])
 
+        # 13. Repository attach, duplicate prevention (409), listing with project_name, and disconnect
+        attach_res = client.post(
+            f"/api/projects/{project_id}/repositories",
+            headers=headers,
+            json={
+                "provider": "github",
+                "full_name": "acme/payments-service",
+                "clone_url": "https://github.com/acme/payments-service.git",
+                "default_branch": "main",
+            },
+        )
+        assert attach_res.status_code == 201, attach_res.text
+        attached_repo = attach_res.json()["repository"]
+        assert attached_repo["full_name"] == "acme/payments-service"
+        assert attached_repo["project_name"] == "Commerce Checkout Core"
+
+        dup_res = client.post(
+            f"/api/projects/{project_id}/repositories",
+            headers=headers,
+            json={
+                "provider": "github",
+                "full_name": "acme/payments-service",
+                "default_branch": "main",
+            },
+        )
+        assert dup_res.status_code == 409
+
+        list_repos_res = client.get("/api/github/repositories", headers=headers)
+        assert list_repos_res.status_code == 200
+        connected_names = [
+            r["full_name"] for r in list_repos_res.json()["connected_project_repositories"]
+        ]
+        assert "acme/payments-service" in connected_names
+
+        disc_res = client.delete(
+            f"/api/projects/{project_id}/repositories/{attached_repo['id']}",
+            headers=headers,
+        )
+        assert disc_res.status_code == 200
+
+        after_disc_res = client.get("/api/github/repositories", headers=headers)
+        after_names = [
+            r["full_name"] for r in after_disc_res.json()["connected_project_repositories"]
+        ]
+        assert "acme/payments-service" not in after_names
+
         db_manager.dispose()
 
 

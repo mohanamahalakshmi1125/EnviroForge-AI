@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { FolderGit2, GitBranch, Play, Plus, Search, Upload } from "lucide-react";
+import { Check, FolderGit2, GitBranch, Loader2, Play, Plus, Search, Trash2, Unlink, Upload } from "lucide-react";
 import { api, formatApiError } from "../api/client";
 import {
   Card,
@@ -350,18 +350,44 @@ export const ProjectDetailsPage: React.FC = () => {
             <input type="file" accept=".zip" onChange={handleUploadZip} className="hidden" />
           </label>
           <div className="mt-5 border-t border-[#D3D0C7] pt-4">
-            <h4 className="mb-2 font-mono text-[11px] uppercase text-[#5B5E58]">Connected Repositories</h4>
+            <div className="mb-2 flex items-center justify-between">
+              <h4 className="font-mono text-[11px] uppercase text-[#5B5E58]">Connected Repositories</h4>
+              <Link to="/repositories" className="font-mono text-[11px] text-[#E66B36] hover:underline">
+                Connect GitHub Repos →
+              </Link>
+            </div>
             {project.repositories?.length > 0 ? (
               <div className="space-y-1.5">
                 {project.repositories.map((r: any) => (
                   <div
                     key={r.id}
-                    className="flex items-center justify-between border border-[#D3D0C7] bg-[#F1EEE7] px-3 py-2 font-mono text-xs"
+                    className="flex items-center justify-between gap-2 border border-[#D3D0C7] bg-[#F1EEE7] px-3 py-2 font-mono text-xs"
                   >
-                    <span className="text-[#242724]">
-                      {r.full_name} ({r.provider})
-                    </span>
-                    <StatusBadge status={r.default_branch} />
+                    <div className="min-w-0">
+                      <span className="text-[#242724] font-semibold">{r.full_name}</span>
+                      <span className="ml-2 text-[11px] text-[#5B5E58]">({r.provider})</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <StatusBadge status={r.default_branch} />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setError("");
+                          setMsg("");
+                          try {
+                            await api.delete(`/projects/${id}/repositories/${r.id}`);
+                            notify(`Disconnected ${r.full_name}`, "success");
+                            load();
+                          } catch (err) {
+                            setError(formatApiError(err));
+                          }
+                        }}
+                        title="Disconnect repository"
+                        className="inline-flex items-center gap-1 border border-[#B84A3A]/50 px-2 py-0.5 font-mono text-[10px] uppercase text-[#B84A3A] hover:bg-[#B84A3A] hover:text-white"
+                      >
+                        <Trash2 className="h-3 w-3" /> Disconnect
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -376,21 +402,43 @@ export const ProjectDetailsPage: React.FC = () => {
 };
 
 export const RepositoriesPage: React.FC = () => {
+  const { notify } = useToast();
   const [ghStatus, setGhStatus] = useState<any>(null);
   const [repos, setRepos] = useState<any[]>([]);
   const [projectRepos, setProjectRepos] = useState<any[]>([]);
+  const [projects, setProjects] = useState<any[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<string>("");
+  const [selectedRemoteNames, setSelectedRemoteNames] = useState<string[]>([]);
+  const [remoteSearch, setRemoteSearch] = useState("");
   const [token, setToken] = useState("");
   const [loading, setLoading] = useState(true);
+  const [connectingKey, setConnectingKey] = useState<string | null>(null);
+  const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
+  const [bulkConnecting, setBulkConnecting] = useState(false);
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (preserveSessionRepos = false) => {
     setLoading(true);
+    setError("");
     try {
-      const [sRes, rRes] = await Promise.all([api.get("/github/status"), api.get("/github/repositories")]);
+      const [sRes, rRes, pRes] = await Promise.all([
+        api.get("/github/status"),
+        api.get("/github/repositories"),
+        api.get("/projects"),
+      ]);
       setGhStatus(sRes.data);
-      setRepos(rRes.data.github?.repositories || []);
+      const fetchedRemote = rRes.data.github?.repositories || [];
+      if (!preserveSessionRepos || fetchedRemote.length > 0) {
+        setRepos(fetchedRemote);
+      }
       setProjectRepos(rRes.data.connected_project_repositories || []);
+      const projItems = pRes.data.items || [];
+      setProjects(projItems);
+      setSelectedProjectId((prev) => {
+        if (prev && projItems.some((p: any) => p.id === prev)) return prev;
+        return projItems.length > 0 ? projItems[0].id : "";
+      });
     } catch (err) {
       setError(formatApiError(err));
     } finally {
@@ -409,14 +457,130 @@ export const RepositoriesPage: React.FC = () => {
     try {
       const res = await api.post("/github/connect", { access_token: token || undefined });
       if (res.data.connected) {
-        setMsg(`Connected to GitHub API. Loaded ${res.data.repositories.length} repositories.`);
-        setRepos(res.data.repositories);
+        const count = (res.data.repositories || []).length;
+        setMsg(`Connected to GitHub API. Loaded ${count} repositories.`);
+        setRepos(res.data.repositories || []);
+        await load(true);
       } else {
         setError(res.data.message || res.data.error || "GitHub connection failed");
+        await load(false);
       }
-      load();
     } catch (err) {
       setError(formatApiError(err));
+    }
+  };
+
+  const selectedProject = projects.find((p) => p.id === selectedProjectId) || null;
+  const attachedToSelectedSet = new Set(
+    projectRepos
+      .filter((r) => !selectedProjectId || r.project_id === selectedProjectId)
+      .map((r) => String(r.full_name).toLowerCase())
+  );
+  const visibleWorkspaceRepos = selectedProjectId
+    ? projectRepos.filter((r) => r.project_id === selectedProjectId)
+    : projectRepos;
+
+  const filteredRemoteRepos = repos.filter((r) => {
+    if (!remoteSearch.trim()) return true;
+    const q = remoteSearch.toLowerCase();
+    return (
+      String(r.full_name || "").toLowerCase().includes(q) ||
+      String(r.language || "").toLowerCase().includes(q)
+    );
+  });
+
+  const toggleSelectRemote = (fullName: string) => {
+    setSelectedRemoteNames((prev) =>
+      prev.includes(fullName) ? prev.filter((name) => name !== fullName) : [...prev, fullName]
+    );
+  };
+
+  const attachSingleRepository = async (repo: any) => {
+    if (!selectedProjectId) {
+      setError("Create or select a target project workspace before connecting a repository.");
+      return;
+    }
+    setError("");
+    setMsg("");
+    setConnectingKey(repo.full_name);
+    try {
+      await api.post(`/projects/${selectedProjectId}/repositories`, {
+        provider: "github",
+        full_name: repo.full_name,
+        clone_url: repo.clone_url || repo.html_url || null,
+        default_branch: repo.default_branch || "main",
+      });
+      const successText = `Attached '${repo.full_name}' to workspace '${selectedProject?.name || selectedProjectId}'.`;
+      setMsg(successText);
+      notify(successText, "success");
+      setSelectedRemoteNames((prev) => prev.filter((n) => n !== repo.full_name));
+      await load(true);
+    } catch (err) {
+      setError(formatApiError(err));
+    } finally {
+      setConnectingKey(null);
+    }
+  };
+
+  const attachSelectedRepositories = async () => {
+    if (!selectedProjectId) {
+      setError("Create or select a target project workspace before connecting repositories.");
+      return;
+    }
+    const targets = repos.filter(
+      (r) =>
+        selectedRemoteNames.includes(r.full_name) &&
+        !attachedToSelectedSet.has(String(r.full_name).toLowerCase())
+    );
+    if (targets.length === 0) {
+      setError("Select one or more unattached repositories first.");
+      return;
+    }
+    setBulkConnecting(true);
+    setError("");
+    setMsg("");
+    let attachedCount = 0;
+    const errors: string[] = [];
+    for (const repo of targets) {
+      try {
+        await api.post(`/projects/${selectedProjectId}/repositories`, {
+          provider: "github",
+          full_name: repo.full_name,
+          clone_url: repo.clone_url || repo.html_url || null,
+          default_branch: repo.default_branch || "main",
+        });
+        attachedCount += 1;
+      } catch (err) {
+        errors.push(`${repo.full_name}: ${formatApiError(err)}`);
+      }
+    }
+    setSelectedRemoteNames([]);
+    if (attachedCount > 0) {
+      const successText = `Connected ${attachedCount} repository(ies) to '${selectedProject?.name || selectedProjectId}'.`;
+      setMsg(successText);
+      notify(successText, "success");
+    }
+    if (errors.length > 0) {
+      setError(errors.join(" | "));
+    }
+    setBulkConnecting(false);
+    await load(true);
+  };
+
+  const disconnectRepo = async (repo: any) => {
+    setError("");
+    setMsg("");
+    setDisconnectingId(repo.id);
+    try {
+      const res = await api.delete(`/projects/${repo.project_id}/repositories/${repo.id}`);
+      const text = res.data?.message || `Disconnected '${repo.full_name}'.`;
+      setMsg(text);
+      notify(text, "success");
+      await load(true);
+    } catch (err) {
+      setError(formatApiError(err));
+    } finally {
+      setDisconnectingId(null);
     }
   };
 
@@ -425,12 +589,12 @@ export const RepositoriesPage: React.FC = () => {
       <PageHeader
         section="03 / SOURCE CONNECTIVITY"
         title="Repository Connections"
-        subtitle="Authenticate GitHub access or inspect local/sample project repositories"
+        subtitle="Authenticate GitHub access and attach remote repositories to your active workspace"
       />
-      {error && <ErrorAlert message={error} />}
+      {error && <ErrorAlert message={error} onRetry={() => load(true)} />}
       {msg && <SuccessAlert message={msg} />}
 
-      <Card className="mb-6">
+      <Card className="mb-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2.5">
@@ -459,27 +623,92 @@ export const RepositoriesPage: React.FC = () => {
         </div>
       </Card>
 
+      {/* Target Workspace Selector */}
+      <Card className="mb-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="font-mono text-[11px] uppercase tracking-wider text-[#E66B36]">
+              TARGET WORKSPACE
+            </div>
+            <p className="mt-0.5 text-xs text-[#5B5E58]">
+              Select the EnviroForge project workspace to attach or disconnect GitHub repositories.
+            </p>
+          </div>
+          {projects.length === 0 ? (
+            <Link
+              to="/projects"
+              className="inline-flex items-center gap-1.5 border border-[#242724] bg-[#E66B36] px-4 py-2 font-mono text-xs font-semibold uppercase text-white hover:bg-[#242724]"
+            >
+              <Plus className="h-3.5 w-3.5" /> Create Workspace First
+            </Link>
+          ) : (
+            <select
+              aria-label="Target workspace project"
+              value={selectedProjectId}
+              onChange={(e) => {
+                setSelectedProjectId(e.target.value);
+                setSelectedRemoteNames([]);
+              }}
+              className="min-w-[240px] border border-[#242724] bg-[#F1EEE7] px-3 py-2 font-mono text-xs font-medium text-[#242724]"
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.slug})
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      </Card>
+
       {loading ? (
         <LoadingBlock label="INSPECTING REPOSITORY CONNECTIONS..." />
       ) : (
         <div className="grid gap-6 lg:grid-cols-2">
           <Card>
-            <h3 className="mb-3 font-mono text-xs font-semibold uppercase tracking-wider text-[#242724]">
-              Workspace Repositories
-            </h3>
-            {projectRepos.length === 0 ? (
-              <p className="font-mono text-xs text-[#5B5E58]">No project repositories attached yet.</p>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h3 className="font-mono text-xs font-semibold uppercase tracking-wider text-[#242724]">
+                Workspace Repositories ({visibleWorkspaceRepos.length})
+              </h3>
+              {selectedProject && (
+                <span className="font-mono text-[11px] text-[#5B5E58]">
+                  Workspace: <strong className="text-[#242724]">{selectedProject.name}</strong>
+                </span>
+              )}
+            </div>
+            {visibleWorkspaceRepos.length === 0 ? (
+              <p className="font-mono text-xs text-[#5B5E58]">
+                {selectedProject
+                  ? `No repositories attached to '${selectedProject.name}' yet. Select a repository on the right to connect.`
+                  : "No project repositories attached yet."}
+              </p>
             ) : (
               <div className="divide-y divide-[#D3D0C7] border border-[#D3D0C7] bg-[#F1EEE7]">
-                {projectRepos.map((r) => (
-                  <div key={r.id} className="flex items-center justify-between p-3 text-xs">
-                    <div>
-                      <div className="font-mono font-semibold text-[#242724]">{r.full_name}</div>
+                {visibleWorkspaceRepos.map((r) => (
+                  <div key={r.id} className="flex items-center justify-between gap-3 p-3 text-xs">
+                    <div className="min-w-0">
+                      <div className="truncate font-mono font-semibold text-[#242724]">{r.full_name}</div>
                       <div className="font-mono text-[11px] text-[#5B5E58]">
                         {r.provider} // branch: {r.default_branch}
+                        {r.project_name ? ` // project: ${r.project_name}` : ""}
                       </div>
                     </div>
-                    <StatusBadge status={r.is_connected ? "connected" : "disconnected"} />
+                    <div className="flex items-center gap-2 shrink-0">
+                      <StatusBadge status={r.is_connected ? "connected" : "disconnected"} />
+                      <button
+                        type="button"
+                        disabled={disconnectingId === r.id}
+                        onClick={() => disconnectRepo(r)}
+                        className="inline-flex items-center gap-1 border border-[#B84A3A] bg-[#FAF8F4] px-2.5 py-1 font-mono text-[11px] uppercase text-[#B84A3A] hover:bg-[#B84A3A] hover:text-white disabled:opacity-50"
+                      >
+                        {disconnectingId === r.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Unlink className="h-3 w-3" />
+                        )}
+                        Disconnect
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -487,26 +716,100 @@ export const RepositoriesPage: React.FC = () => {
           </Card>
 
           <Card>
-            <h3 className="mb-3 font-mono text-xs font-semibold uppercase tracking-wider text-[#242724]">
-              Remote GitHub Repositories
-            </h3>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-mono text-xs font-semibold uppercase tracking-wider text-[#242724]">
+                Remote GitHub Repositories ({filteredRemoteRepos.length})
+              </h3>
+              {selectedRemoteNames.length > 0 && (
+                <button
+                  type="button"
+                  disabled={bulkConnecting || !selectedProjectId}
+                  onClick={attachSelectedRepositories}
+                  className="inline-flex items-center gap-1.5 border border-[#242724] bg-[#E66B36] px-3 py-1 font-mono text-[11px] font-semibold uppercase text-white hover:bg-[#242724] disabled:opacity-50"
+                >
+                  {bulkConnecting ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Plus className="h-3 w-3" />
+                  )}
+                  Connect Selected ({selectedRemoteNames.length})
+                </button>
+              )}
+            </div>
+
+            {repos.length > 0 && (
+              <div className="relative mb-3">
+                <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-[#5B5E58]" />
+                <input
+                  placeholder="Filter remote repositories..."
+                  value={remoteSearch}
+                  onChange={(e) => setRemoteSearch(e.target.value)}
+                  className="w-full border border-[#D3D0C7] bg-[#F1EEE7] pl-8 pr-3 py-1.5 font-mono text-xs text-[#242724]"
+                />
+              </div>
+            )}
+
             {repos.length === 0 ? (
               <p className="font-mono text-xs text-[#5B5E58]">
-                Configure GITHUB_DEFAULT_TOKEN in .env to enumerate GitHub repositories.
+                Configure GITHUB_DEFAULT_TOKEN in backend environment or test a GitHub PAT above to enumerate GitHub
+                repositories.
               </p>
+            ) : filteredRemoteRepos.length === 0 ? (
+              <p className="font-mono text-xs text-[#5B5E58]">No remote repositories match "{remoteSearch}".</p>
             ) : (
-              <div className="max-h-80 overflow-y-auto divide-y divide-[#D3D0C7] border border-[#D3D0C7] bg-[#F1EEE7]">
-                {repos.map((r) => (
-                  <div key={r.id} className="flex items-center justify-between p-3 text-xs">
-                    <div>
-                      <div className="font-mono font-semibold text-[#242724]">{r.full_name}</div>
-                      <div className="font-mono text-[11px] text-[#5B5E58]">
-                        {r.language} // {r.default_branch}
+              <div className="max-h-96 overflow-y-auto divide-y divide-[#D3D0C7] border border-[#D3D0C7] bg-[#F1EEE7]">
+                {filteredRemoteRepos.map((r) => {
+                  const isAttached = attachedToSelectedSet.has(String(r.full_name).toLowerCase());
+                  const isChecked = selectedRemoteNames.includes(r.full_name);
+                  const isConnecting = connectingKey === r.full_name;
+                  return (
+                    <div
+                      key={r.id || r.full_name}
+                      className={`flex items-center justify-between gap-3 p-3 text-xs transition-colors ${
+                        isChecked ? "bg-[#FAF8F4]" : "hover:bg-[#FAF8F4]/70"
+                      }`}
+                    >
+                      <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          disabled={isAttached || !selectedProjectId}
+                          checked={isChecked}
+                          onChange={() => toggleSelectRemote(r.full_name)}
+                          aria-label={`Select ${r.full_name}`}
+                          className="mt-0.5 h-3.5 w-3.5 accent-[#E66B36]"
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate font-mono font-semibold text-[#242724]">{r.full_name}</div>
+                          <div className="font-mono text-[11px] text-[#5B5E58]">
+                            {r.language} // {r.default_branch}
+                          </div>
+                        </div>
+                      </label>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <StatusBadge status={r.private ? "private" : "public"} />
+                        {isAttached ? (
+                          <span className="inline-flex items-center gap-1 border border-[#617568]/60 bg-[#617568]/15 px-2.5 py-1 font-mono text-[11px] uppercase text-[#334339]">
+                            <Check className="h-3 w-3" /> Attached
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isConnecting || bulkConnecting || !selectedProjectId}
+                            onClick={() => attachSingleRepository(r)}
+                            className="inline-flex items-center gap-1 border border-[#242724] bg-[#242724] px-2.5 py-1 font-mono text-[11px] uppercase text-[#F1EEE7] hover:bg-[#E66B36] hover:border-[#E66B36] disabled:opacity-50"
+                          >
+                            {isConnecting ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Plus className="h-3 w-3" />
+                            )}
+                            {isConnecting ? "Connecting..." : "Connect Repository"}
+                          </button>
+                        )}
                       </div>
                     </div>
-                    <StatusBadge status={r.private ? "private" : "public"} />
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </Card>

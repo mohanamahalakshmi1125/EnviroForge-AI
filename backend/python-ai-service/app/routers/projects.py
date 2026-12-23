@@ -214,10 +214,11 @@ def delete_project(
     return {"message": "Project archived"}
 
 
-@router.post("/api/projects/{project_id}/repositories")
+@router.post("/api/projects/{project_id}/repositories", status_code=status.HTTP_201_CREATED)
 def attach_repository(
     project_id: str,
     payload: RepoConnectRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -225,13 +226,28 @@ def attach_repository(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
+    normalized_name = payload.full_name.strip()
+    existing = (
+        db.query(Repository)
+        .filter(
+            Repository.project_id == project.id,
+            Repository.full_name == normalized_name,
+        )
+        .first()
+    )
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Repository '{normalized_name}' is already connected to project '{project.name}'",
+        )
+
     if not project.workspace_path:
         project.workspace_path = create_sample_project_workspace(project.slug)
 
     repo = Repository(
         project_id=project.id,
         provider=payload.provider,
-        full_name=payload.full_name,
+        full_name=normalized_name,
         clone_url=payload.clone_url,
         default_branch=payload.default_branch,
         local_path=project.workspace_path,
@@ -242,15 +258,62 @@ def attach_repository(
     db.commit()
     db.refresh(repo)
     _discover_test_cases_for_project(db, project, project.workspace_path)
+    record_audit_log(
+        db,
+        "repositories.connect",
+        "repository",
+        repo.id,
+        current_user.id,
+        {"project_id": project.id, "full_name": repo.full_name, "provider": repo.provider},
+        request,
+    )
     return {
         "repository": {
             "id": repo.id,
             "project_id": repo.project_id,
+            "project_name": project.name,
             "provider": repo.provider,
             "full_name": repo.full_name,
+            "clone_url": repo.clone_url,
             "default_branch": repo.default_branch,
+            "is_connected": repo.is_connected,
         }
     }
+
+
+@router.delete("/api/projects/{project_id}/repositories/{repo_id}")
+def disconnect_repository(
+    project_id: str,
+    repo_id: str,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = db.query(Project).filter(Project.id == project_id, Project.deleted_at.is_(None)).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    repo = (
+        db.query(Repository)
+        .filter(Repository.id == repo_id, Repository.project_id == project.id)
+        .first()
+    )
+    if not repo:
+        raise HTTPException(status_code=404, detail="Connected repository not found in this workspace")
+
+    full_name = repo.full_name
+    db.delete(repo)
+    db.commit()
+    record_audit_log(
+        db,
+        "repositories.disconnect",
+        "repository",
+        repo_id,
+        current_user.id,
+        {"project_id": project.id, "full_name": full_name},
+        request,
+    )
+    return {"message": f"Disconnected '{full_name}' from '{project.name}'", "id": repo_id}
 
 
 @router.post("/api/projects/{project_id}/upload-zip")

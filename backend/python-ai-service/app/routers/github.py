@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.db.models import IntegrationConfig, Repository, User
+from app.db.models import IntegrationConfig, Project, Repository, User
 from app.db.session import get_db
 from app.security.auth import get_current_user, verify_github_signature
 from app.services.github_service import fetch_github_repo_details, fetch_github_repositories
@@ -59,23 +59,34 @@ async def connect_github(
 
 @router.get("/api/github/repositories")
 async def list_github_repositories(
+    project_id: Optional[str] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     gh = await fetch_github_repositories()
-    local_repos = db.query(Repository).all()
+    q = (
+        db.query(Repository, Project.name)
+        .join(Project, Repository.project_id == Project.id)
+        .filter(Project.deleted_at.is_(None))
+    )
+    if project_id:
+        q = q.filter(Repository.project_id == project_id)
+    local_repos = q.order_by(Repository.created_at.desc()).all()
     return {
         "github": gh,
         "connected_project_repositories": [
             {
                 "id": r.id,
                 "project_id": r.project_id,
+                "project_name": proj_name,
                 "provider": r.provider,
                 "full_name": r.full_name,
+                "clone_url": r.clone_url,
                 "default_branch": r.default_branch,
                 "is_connected": r.is_connected,
+                "last_synced_at": r.last_synced_at.isoformat() if r.last_synced_at else None,
             }
-            for r in local_repos
+            for r, proj_name in local_repos
         ],
     }
 
